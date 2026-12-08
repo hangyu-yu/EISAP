@@ -1,3 +1,4 @@
+import csv
 import os
 import re
 import numpy as np
@@ -21,7 +22,7 @@ def contains_keyword(line, keywords):
 
 def is_numeric_row(line):
     """Check if a line contains mostly numeric values (potential data row)."""
-    parts = line.strip().split()
+    parts = [p.strip() for p in smart_split(line) if p.strip()]
     if len(parts) < 2:  # Not enough columns to be data
         return False
     numeric_count = 0
@@ -41,7 +42,7 @@ def read_general_all(file):
     phase_keywords = ["Phase", "Zphz"]
     impedance_keywords = ["impedance", "Zmod", '|Z|']
     
-    encodings = ['utf-8', 'ISO-8859-1', 'latin1']
+    encodings = ['utf-8-sig', 'utf-8', 'ISO-8859-1', 'latin1']
     lines = []
     if 'xlsx' in file.lower() or 'xls' in file.lower():
         # Read Excel file
@@ -74,15 +75,17 @@ def read_general_all(file):
     # Find header row
     header_idx = None
 
-    # Change , to . for numeric conversion
-    file_extension = os.path.splitext(file)[1].lower()
-    if file_extension == '.mpt':
-        for i in range(len(lines)):
-            lines[i] = re.sub(r'(\d),(\d)', r'\1.\2', lines[i])
-            lines[i] = lines[i].replace(';', ' ').replace('\n', ' ')
-    else:
-        for i in range(len(lines)):
-            lines[i] = lines[i].replace(',', ' ').replace(';', ' ').replace('\n', ' ')
+    def _split_delimited(line, delim):
+        try:
+            return next(csv.reader([line], delimiter=delim))
+        except csv.Error:
+            return line.split(delim)
+
+    def _normalize_decimal_comma(token):
+        s = token.strip()
+        if '.' not in s:
+            return re.sub(r'^([+-]?\d+),(\d+(?:[eE][+-]?\d+)?)$', r'\1.\2', s)
+        return s
     
     for i, line in enumerate(lines):
         # First try to find the cluster with frequency, real and imaginary parts
@@ -102,6 +105,27 @@ def read_general_all(file):
     
     if header_idx is None:
         raise ValueError("Could not find valid header row in the file")
+
+    # Detect column delimiter from header row and normalize decimal commas
+    header_line = lines[header_idx]
+    if '\t' in header_line and len([p for p in header_line.split('\t') if p.strip()]) >= 3:
+        for i in range(header_idx + 1, len(lines)):
+            if lines[i]:
+                lines[i] = '\t'.join(_normalize_decimal_comma(p) for p in lines[i].split('\t'))
+    elif ';' in header_line and len([p for p in _split_delimited(header_line, ';') if p.strip()]) >= 3:
+        lines[header_idx] = '\t'.join(p.strip() for p in _split_delimited(header_line, ';'))
+        for i in range(header_idx + 1, len(lines)):
+            if lines[i]:
+                lines[i] = '\t'.join(_normalize_decimal_comma(p) for p in _split_delimited(lines[i], ';'))
+    elif ',' in header_line and len([p for p in _split_delimited(header_line, ',') if p.strip()]) >= 3:
+        lines[header_idx] = '\t'.join(p.strip() for p in _split_delimited(header_line, ','))
+        for i in range(header_idx + 1, len(lines)):
+            if lines[i]:
+                lines[i] = '\t'.join(_normalize_decimal_comma(p) for p in _split_delimited(lines[i], ','))
+    else:
+        for i in range(header_idx + 1, len(lines)):
+            if lines[i]:
+                lines[i] = ' '.join(_normalize_decimal_comma(p) for p in lines[i].split())
     
     # Find where data starts (first numeric row after header)
     data_start_idx = None
